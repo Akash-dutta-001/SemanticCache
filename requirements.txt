@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+python-dotenv
+pytest
+httpx
+redis==8.2.1
+sentence-transformers==6.3.0
