@@ -1,5 +1,6 @@
 
 import os
+import re
 from functools import lru_cache
 
 from sentence_transformers import CrossEncoder
@@ -19,10 +20,126 @@ MAX_CONTRADICTION_SCORE = float(
 )
 
 
+# Opposing operations that should not be treated as equivalent.
+
+OPERATION_CONFLICTS = [
+    {"sort", "search"},
+    {"encrypt", "decrypt"},
+    {"install", "uninstall"},
+    {"increase", "decrease"},
+    {"encode", "decode"},
+    {"add", "remove"},
+    {"create", "delete"},
+    {"open", "close"},
+    {"start", "stop"},
+    {"send", "receive"},
+    {"upload", "download"},
+    {"compress", "extract"},
+    {"include", "exclude"},
+    {"enable", "disable"},
+    {"connect", "disconnect"},
+
+    # Additional opposing operations
+    {"backup", "restore"},
+    {"save", "delete"},
+    {"export", "import"},
+    {"lock", "unlock"},
+]
+
+NEGATIONS = {
+    "not",
+    "never",
+    "avoid",
+    "without",
+    "don't",
+    "doesn't",
+    "didn't",
+    "cannot",
+    "can't",
+}
+
+
+def tokenize_with_positions(text: str):
+    """Return lowercase tokens with their character positions."""
+    return [
+        (match.group().lower(), match.start())
+        for match in re.finditer(r"[a-z']+", text.lower())
+    ]
+
+
+def get_active_operations(question: str):
+    """
+    Extract recognized operations while ignoring operations
+    preceded by a negation within the previous three tokens.
+
+    Supports multiword operations such as 'back up'.
+    """
+    tokens = tokenize_with_positions(question)
+    active = set()
+
+    operation_patterns = {
+        "backup": r"\b(?:back[\s-]+up|backup)\b",
+    }
+
+    for group in OPERATION_CONFLICTS:
+        for operation in group:
+
+            pattern = operation_patterns.get(
+                operation,
+                rf"\b{re.escape(operation)}\b"
+            )
+
+            for match in re.finditer(
+                pattern,
+                question.lower()
+            ):
+                previous_words = [
+                    token
+                    for token, position in tokens
+                    if position < match.start()
+                ][-3:]
+
+                if any(
+                    negation in previous_words
+                    for negation in NEGATIONS
+                ):
+                    continue
+
+                active.add(operation)
+
+    return active
+
+def has_operation_conflict(
+    question_a: str,
+    question_b: str
+):
+    """
+    Conservatively detect opposing operations.
+
+    Only reject when each question contains exactly one
+    recognized active operation and those operations oppose
+    each other.
+    """
+    operations_a = get_active_operations(question_a)
+    operations_b = get_active_operations(question_b)
+
+    if len(operations_a) != 1 or len(operations_b) != 1:
+        return False, operations_a, operations_b
+
+    operation_a = next(iter(operations_a))
+    operation_b = next(iter(operations_b))
+
+    for group in OPERATION_CONFLICTS:
+        if operation_a in group and operation_b in group:
+            if operation_a != operation_b:
+                return True, operations_a, operations_b
+
+    return False, operations_a, operations_b
+
+
 @lru_cache(maxsize=1)
 def get_reranker():
     """Load the NLI model once and reuse it."""
-
     model = CrossEncoder(MODEL_NAME)
 
     labels = model.model.config.id2label
@@ -50,16 +167,35 @@ def evaluate_question_pair(
     incoming_question: str
 ):
     """
-    Evaluate semantic equivalence in both directions.
-
-    Both directions must show entailment.
-    Contradiction scores must remain below the limit.
+    Evaluate semantic equivalence using:
+    1. Conservative operation-conflict detection.
+    2. Bidirectional NLI entailment.
+    3. Contradiction score limits.
     """
-
-    if not cached_question.strip() or not incoming_question.strip():
+    if (
+        not isinstance(cached_question, str)
+        or not isinstance(incoming_question, str)
+        or not cached_question.strip()
+        or not incoming_question.strip()
+    ):
         return {
             "accepted": False,
             "reason": "empty_question"
+        }
+
+    conflict, operations_a, operations_b = (
+        has_operation_conflict(
+            cached_question,
+            incoming_question
+        )
+    )
+
+    if conflict:
+        return {
+            "accepted": False,
+            "reason": "operation_conflict",
+            "operations_a": sorted(operations_a),
+            "operations_b": sorted(operations_b)
         }
 
     model, labels = get_reranker()
@@ -115,7 +251,11 @@ def evaluate_question_pair(
         "reverse_entailment": round(reverse_entailment, 4),
         "minimum_entailment": round(minimum_entailment, 4),
         "maximum_contradiction": round(maximum_contradiction, 4),
-        "reason": "accepted" if accepted else "insufficient_equivalence"
+        "reason": (
+            "accepted"
+            if accepted
+            else "insufficient_equivalence"
+        )
     }
 
 
@@ -129,11 +269,9 @@ def rerank_candidates(
     Candidate dictionaries must contain:
     question, answer, similarity.
     """
-
     accepted_candidates = []
 
     for candidate in candidates:
-
         result = evaluate_question_pair(
             cached_question=candidate["question"],
             incoming_question=incoming_question

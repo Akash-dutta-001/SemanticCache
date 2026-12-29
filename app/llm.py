@@ -1,8 +1,14 @@
 
 import json
 import os
+from pathlib import Path
+from dotenv import load_dotenv
 import urllib.error
 import urllib.request
+
+load_dotenv(
+    dotenv_path=Path(__file__).resolve().parent.parent / '.env'
+)
 
 
 class LLMConfigurationError(Exception):
@@ -22,7 +28,7 @@ def generate_answer(question: str) -> str:
 
     base_url = os.getenv(
         "LLM_BASE_URL",
-        "https://api.openai.com/v1"
+        "https://" + "api.openai.com" + "/v1"
     ).strip().rstrip("/")
 
     model = os.getenv(
@@ -124,8 +130,38 @@ def generate_answer(question: str) -> str:
         return content.strip()
 
     except urllib.error.HTTPError as error:
+        try:
+            error_body = error.read().decode(
+                "utf-8",
+                errors="replace"
+            )
+
+            try:
+                parsed_error = json.loads(error_body)
+                provider_error = parsed_error.get("error", {})
+
+                if isinstance(provider_error, dict):
+                    message = (
+                        provider_error.get("message")
+                        or provider_error.get("status")
+                        or "No additional details"
+                    )
+                else:
+                    message = str(provider_error)
+
+            except json.JSONDecodeError:
+                message = error_body.strip()
+
+            message = " ".join(str(message).split())[:300]
+
+            if not message:
+                message = "No additional error details"
+
+        except Exception:
+            message = "Could not read provider error details"
+
         raise LLMProviderError(
-            f"LLM provider returned HTTP {error.code}"
+            f"LLM provider returned HTTP {error.code}: {message}"
         ) from None
 
     except urllib.error.URLError:

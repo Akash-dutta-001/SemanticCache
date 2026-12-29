@@ -1,134 +1,161 @@
 # SemanticCache
 
-An intelligent semantic caching system built with Python, FastAPI, Redis Vector Search, sentence embeddings, an NLI-based reranker, and an LLM provider.
-
-SemanticCache aims to reduce repeated LLM calls by retrieving previously generated answers for sufficiently similar questions.
+An intelligent semantic caching API built with FastAPI, Redis vector search, Sentence Transformers, NLI reranking, and LLM-based answer relevance evaluation.
 
 ## Features
 
-- **Semantic embeddings:** Converts questions into 384-dimensional vectors using `sentence-transformers/all-MiniLM-L6-v2`.
-- **Redis Vector Search:** Stores and retrieves question-answer pairs using vector similarity.
-- **Semantic reranking:** Uses `cross-encoder/nli-deberta-v3-small` to evaluate candidate question relationships.
-- **LLM integration:** Generates answers through an OpenAI-compatible Chat Completions API.
-- **Cache hit and miss handling:** Returns cached answers when a suitable match is found; otherwise generates a new answer.
-- **Statistics:** Tracks cache requests, hits, misses, and latency.
-- **Automated tests:** Tests cache logic, LLM error handling, and API behavior.
+- Exact normalized question matching.
+- Semantic vector search using Redis and RediSearch.
+- 384-dimensional sentence embeddings.
+- Cross-encoder NLI reranking.
+- Operation-conflict detection.
+- LLM-based answer relevance evaluation.
+- Conservative fallback to fresh answer generation.
+- Best-effort cache storage and request statistics.
+- Docker support.
 
 ## Architecture
 
-```text
-                 User Question
-                       |
-                       v
-                 FastAPI API
-                       |
-                       v
-               Generate Embedding
-                       |
-                       v
-               Redis Vector Search
-                       |
-                       v
-              Retrieve Top Candidates
-                       |
-                       v
-                NLI Reranking
-                       |
-              +--------+--------+
-              |                 |
-           Accepted           Rejected
-              |                 |
-              v                 v
-         Return Cached       Call LLM API
-            Answer                |
-                                 v
-                           Generate Answer
-                                 |
-                                 v
-                           Store in Redis
-                                 |
-                                 v
-                           Return Answer
-```
+1. Receive and normalize a question.
+2. Check for an exact normalized question match.
+3. Generate an embedding when no exact match exists.
+4. Retrieve similar questions from Redis.
+5. Apply NLI reranking and operation-conflict checks.
+6. Evaluate the relevance of the cached answer.
+7. Reuse the answer only when the evaluator returns RELEVANT.
+8. Otherwise, generate a fresh answer and attempt to cache it.
+
+NOT_RELEVANT and UNCERTAIN both trigger fresh answer generation. If the evaluator fails, the semantic candidate is not accepted.
+
+Exact normalized matches bypass the additional answer relevance evaluation.
 
 ## Technology Stack
 
 | Component | Technology |
 |---|---|
-| Language | Python |
-| API | FastAPI |
-| Vector database | Redis with vector search support |
+| API | Python, FastAPI |
+| Vector database | Redis with RediSearch |
+| Embeddings | Sentence Transformers |
 | Embedding model | all-MiniLM-L6-v2 |
-| Reranking model | cross-encoder/nli-deberta-v3-small |
-| LLM integration | OpenAI-compatible API |
+| Reranker | cross-encoder/nli-deberta-v3-small |
+| Vector dimension | 384 |
+| Vector format | FLOAT32 |
+| Distance metric | COSINE |
+| LLM integration | OpenAI-compatible Chat Completions API |
+| Containerization | Docker |
 | Testing | Pytest |
 
 ## Project Structure
 
-```text
-SemanticCache/
-│
-├── app/
-│   ├── main.py
-│   ├── cache.py
-│   ├── embeddings.py
-│   ├── vector_store.py
-│   ├── redis_client.py
-│   ├── reranker.py
-│   ├── llm.py
-│   ├── schemas.py
-│   └── stats.py
-│
-├── tests/
-│   ├── test_api_flow.py
-│   ├── test_cache.py
-│   └── test_llm.py
-│
-├── .env.example
-├── .gitignore
-├── pytest.ini
-├── requirements.txt
-└── README.md
-```
-
-Additional diagnostic scripts may also be present in the project root.
+- `app/` - Application source code.
+- `tests/` - Automated tests.
+- `scripts/` - Evaluation and diagnostic scripts.
+- `Dockerfile` - API container configuration.
+- `.env.example` - Example environment configuration.
+- `requirements.txt` - Python dependencies.
+- `pytest.ini` - Pytest configuration.
 
 ## Requirements
 
-- Python
-- Redis with vector search support
-- An LLM provider API key
-- pip
+- Python 3.12 recommended.
+- Redis Stack with RediSearch.
+- An API key for a supported OpenAI-compatible LLM provider.
+- Docker (optional).
 
-## Installation
+## Local Setup
 
-Clone the repository:
+Create a virtual environment with `python -m venv .venv` and activate it using `source .venv/bin/activate`.
 
-```bash
-git clone YOUR_GITHUB_REPOSITORY_URL
-cd SemanticCache
-```
+Install dependencies using `pip install -r requirements.txt`.
 
-Create a virtual environment:
+Create your environment file using `cp .env.example .env`.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-```
+Configure Redis and LLM provider settings in `.env`. Never commit this file or expose your API key.
 
-Install dependencies:
+## Redis Configuration
 
-```bash
-pip install -r requirements.txt
-```
+The application expects an existing Redis vector index.
 
-Create your environment file:
+| Setting | Value |
+|---|---|
+| Index | semanticcache_idx |
+| Key prefix | semanticcache: |
+| Storage type | HASH |
+| Vector field | embedding |
+| Dimension | 384 |
+| Data type | FLOAT32 |
+| Distance metric | COSINE |
 
-```bash
-cp .env.example .env
-```
+The Redis index must be provisioned separately. The API Docker image does not create or start Redis.
 
-Edit `.env` and configure your Redis connection and LLM credentials.
+## Running Locally
+
+Start the API with:
+
+`uvicorn app.main:app --reload --port 8000`
+
+API documentation:
+- http://localhost:8000/docs
+- http://localhost:8000/redoc
+
+Health endpoint: http://localhost:8000/health
+
+## Docker
+
+Build the image with:
+
+`docker build -t semanticcache-api .`
+
+Run the API on host port 8001 with:
+
+`docker run --env-file .env -p 8001:8000 --add-host=host.docker.internal:host-gateway semanticcache-api`
+
+When Redis runs on the host, configure the container's REDIS_URL to use `host.docker.internal` and the appropriate Redis port.
+
+The Docker image does not start Redis or create the Redis index.
+
+## API Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/` | API welcome |
+| GET | `/health` | Health check |
+| GET | `/info` | Application information |
+| POST | `/api/v1/cache/query` | Submit a question |
+| GET | `/api/v1/cache/stats` | Cache statistics |
+
+Example request:
+
+`POST /api/v1/cache/query`
+
+JSON body:
+
+`{"question":"What is a Python context manager?"}`
+
+## Tests
+
+Run the automated test suite with:
+
+`python -m pytest -q`
+
+## Limitations
+
+- Semantic answer relevance evaluation depends on the configured LLM provider.
+- Model downloads may be required on first startup.
+- Redis availability is required for cache retrieval.
+- Conservative relevance decisions can cause additional fresh answer generation.
+- Evaluation results depend on the questions and answers tested.
+
+## Future Improvements
+
+- Broader independent relevance evaluation datasets.
+- More performance and load testing.
+- Production deployment and monitoring.
+- Improved cache eviction and lifecycle management.
+
+## License
+
+No license has been specified yet. Add a license before distributing the project under an open-source license.
 
 ## Environment Variables
 
@@ -143,113 +170,32 @@ Edit `.env` and configure your Redis connection and LLM credentials.
 | NLI_ENTAILMENT_THRESHOLD | Minimum entailment score |
 | NLI_MAX_CONTRADICTION_SCORE | Maximum allowed contradiction score |
 
-Example configuration:
-
-```env
-REDIS_URL=redis://localhost:6380/0
-
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=your_api_key
-LLM_MODEL=gpt-4o-mini
-LLM_TIMEOUT_SECONDS=45
-
-RERANKER_MODEL=cross-encoder/nli-deberta-v3-small
-NLI_ENTAILMENT_THRESHOLD=0.70
-NLI_MAX_CONTRADICTION_SCORE=0.15
-```
-
 Never commit your actual `.env` file or API keys.
 
-## Running the Application
+## API Request Example
 
-Start the FastAPI server:
+Endpoint: `POST /api/v1/cache/query`
 
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
+Example JSON request:
 
-API documentation:
+    {
+      "question": "What is machine learning?"
+    }
 
-```text
-http://localhost:8000/docs
-```
+A successful response includes the question, generated or cached answer, and cache status (`HIT` or `MISS`).
 
-Health endpoint:
+## Additional Verification
 
-```text
-http://localhost:8000/health
-```
+Run the complete test suite:
 
-## API Endpoints
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/` | API welcome message |
-| GET | `/health` | Health check |
-| GET | `/info` | Project information |
-| POST | `/api/v1/cache/query` | Submit a question |
-| GET | `/api/v1/cache/stats` | Cache statistics |
-
-### Submit a Question
-
-Request:
-
-```json
-{
-  "question": "What is machine learning?"
-}
-```
-
-Example response on a cache miss:
-
-```json
-{
-  "question": "What is machine learning?",
-  "answer": "Machine learning is a branch of artificial intelligence.",
-  "cache_status": "MISS"
-}
-```
-
-A suitable cached answer can instead be returned with `cache_status` set to `HIT`.
-
-## Running Tests
-
-Run the complete automated test suite:
-
-```bash
-python -m pytest -q
-```
+    python -m pytest -q
 
 Compile application and test modules:
 
-```bash
-python -m compileall -q app tests
-```
+    python -m compileall -q app tests
 
-The tests mock external services where appropriate, so the automated suite does not need to make real LLM API calls or modify Redis data.
+The automated tests mock external services where appropriate.
 
-## How It Works
+## Important Semantic Matching Consideration
 
-1. A user submits a question through the FastAPI endpoint.
-2. The embedding model converts the question into a vector.
-3. Redis Vector Search retrieves candidate questions.
-4. Exact matches are checked first.
-5. Candidate questions are evaluated by the NLI cross-encoder.
-6. If an acceptable candidate is found, its cached answer is returned.
-7. Otherwise, the configured LLM provider generates an answer.
-8. Successfully generated answers are stored in Redis for future retrieval.
-
-The reranker thresholds are configurable and should be calibrated against representative positive and hard-negative question pairs before production use. NLI entailment alone does not guarantee that two questions require identical answers.
-
-## Future Improvements
-
-- Benchmark cache hit rate and latency.
-- Calibrate semantic matching thresholds.
-- Add authentication and rate limiting.
-- Add monitoring and structured logging.
-- Deploy the API and configure production Redis.
-- Add production load and reliability testing.
-
-## License
-
-Add your chosen open-source license before publishing the repository.
+NLI entailment alone does not guarantee that two questions require identical answers. Semantic thresholds should be calibrated against representative positive and hard-negative question pairs.

@@ -30,3 +30,12 @@ logs/
 # IDE
 .idea/
 .vscode/
+
+# Nested clone of this repository
+/SemanticCache/
+
+# Local evaluation checkpoints
+scripts/*checkpoint*.json
+
+# Local Docker build dependency
+torch-*.whl
